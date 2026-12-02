@@ -6,6 +6,10 @@
 
 Tests under `test/textmetrics/` cover each algorithm family through the public `textmetrics` module. `test/reference/` pins published values and NFC/NFD equivalence, `test/readme_test.gleam` retains runnable usage examples, and each fixed bug keeps its reproduction in a `test/regression_*_test.gleam` file. Boundary tests cover empty inputs, single graphemes, emoji sequences, and diff behavior.
 
+## Public API
+
+`test/public_api.txt` lists every public type, constructor, constant and function signature, written by `scripts/public_api.py` from `gleam export package-interface`. CI and `just public-api-check` fail when the API no longer matches the file, so a removed function, a changed signature or a new constructor shows up in review. After an intended change, run `just public-api-update` and commit the file.
+
 ## Generated properties
 
 `test/property/` and `test/dig_round2_property_test.gleam` use metamon to check the axioms each measure promises: identity, symmetry, non-negativity and the triangle inequality for the distances, the `[0, 1]` range and identity for the similarities, and that a diff's edit script replays to both inputs.
