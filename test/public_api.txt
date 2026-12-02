@@ -1,0 +1,64 @@
+// Public API of textmetrics, from `gleam export package-interface`.
+// Regenerate with `python3 scripts/public_api.py update` and review the diff:
+// a removed or changed line breaks callers, and so does a new constructor.
+
+module textmetrics
+  type Edit(a)
+    Equal(item: a)
+    Insert(item: a)
+    Delete(item: a)
+  type HammingError
+    LengthMismatch(left: Int, right: Int)
+  type JaroWinklerError
+    PrefixScaleOutOfRange(got: Float)
+    PrefixMaxNegative(got: Int)
+  type NameField
+    OldName
+    NewName
+  type Ranked
+    Ranked(label: String, score: Float)
+  type ReadabilityError
+    TooFewWords(at_least: Int, got: Int)
+    TooFewSentences(at_least: Int, got: Int)
+  type Run(a)
+    EqualRun(items: List(a))
+    InsertRun(items: List(a))
+    DeleteRun(items: List(a))
+  type UnifiedError
+    ContextLinesNegative(got: Int)
+    NameContainsForbiddenBytes(field: NameField, value: String)
+    LineContainsNewline(line: String)
+  fn automated_readability_index(String) -> Result(Float, ReadabilityError)
+  fn coleman_liau_index(String) -> Result(Float, ReadabilityError)
+  fn count_characters(String) -> Int
+  fn count_paragraphs(String) -> Int
+  fn count_polysyllables(String) -> Int
+  fn count_sentences(String) -> Int
+  fn count_syllables(String) -> Int
+  fn count_syllables_in_word(String) -> Int
+  fn count_words(String) -> Int
+  fn damerau_levenshtein(String, String) -> Int
+  fn did_you_mean(String, List(String), Int) -> List(String)
+  fn edit_cost(List(Edit(a))) -> Int
+  fn edit_runs(List(Edit(a))) -> List(Run(a))
+  fn flesch_kincaid_grade(String) -> Result(Float, ReadabilityError)
+  fn flesch_reading_ease(String) -> Result(Float, ReadabilityError)
+  fn gunning_fog(String) -> Result(Float, ReadabilityError)
+  fn hamming(String, String) -> Result(Int, HammingError)
+  fn jaro(String, String) -> Float
+  fn jaro_winkler(String, String, prefix_scale: Float, prefix_max: Int) -> Result(Float, JaroWinklerError)
+  fn levenshtein(String, String) -> Int
+  fn levenshtein_list(List(a), List(a)) -> Int
+  fn levenshtein_similarity(String, String) -> Float
+  fn longest_common_subsequence(List(a), List(a)) -> List(a)
+  fn longest_common_subsequence_length(List(a), List(a)) -> Int
+  fn myers(List(a), List(a)) -> List(Edit(a))
+  fn optimal_string_alignment(String, String) -> Int
+  fn patience(List(String), List(String)) -> List(Edit(String))
+  fn rank_jaro_winkler(String, List(String), Int) -> List(Ranked)
+  fn recover_new(List(Edit(a))) -> List(a)
+  fn recover_old(List(Edit(a))) -> List(a)
+  fn smog(String) -> Result(Float, ReadabilityError)
+  fn smog_extrapolated(String) -> Result(Float, ReadabilityError)
+  fn sorensen_dice(String, String, ngram_size: Int) -> Result(Float, Nil)
+  fn to_unified(List(Edit(String)), old_name: String, new_name: String, context_lines: Int) -> Result(String, UnifiedError)
