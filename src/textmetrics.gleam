@@ -2050,34 +2050,28 @@ fn build_counts(text: String) -> Counts {
   )
 }
 
-// The counts of `text`, or `TooFewWords` when it has no words. Text
-// with a word always has a sentence, so the sentence check never fails
-// here; it guards the divisions below.
-fn counts_with_a_word(text: String) -> Result(Counts, ReadabilityError) {
+// The counts of `text` when it has at least one word and
+// `minimum_sentences` sentences. Text with a word always has a sentence, so
+// a minimum of 1 never fails.
+fn counts_with(
+  text: String,
+  sentences minimum_sentences: Int,
+) -> Result(Counts, ReadabilityError) {
   let counts = build_counts(text)
-  use _ <- result.try(require_words(counts, 1))
-  use _ <- result.try(require_sentences(counts, 1))
-  Ok(counts)
-}
-
-fn require_words(
-  counts: Counts,
-  at_least: Int,
-) -> Result(Nil, ReadabilityError) {
-  case counts.words >= at_least {
-    True -> Ok(Nil)
-    False -> Error(TooFewWords(at_least: at_least, got: counts.words))
+  case counts.words, counts.sentences {
+    0, _ -> Error(TooFewWords(at_least: 1, got: 0))
+    _, sentences if sentences < minimum_sentences ->
+      Error(TooFewSentences(at_least: minimum_sentences, got: sentences))
+    _, _ -> Ok(counts)
   }
 }
 
-fn require_sentences(
-  counts: Counts,
-  at_least: Int,
-) -> Result(Nil, ReadabilityError) {
-  case counts.sentences >= at_least {
-    True -> Ok(Nil)
-    False -> Error(TooFewSentences(at_least: at_least, got: counts.sentences))
-  }
+fn words_per_sentence(counts: Counts) -> Float {
+  ratio(counts.words, counts.sentences)
+}
+
+fn syllables_per_word(counts: Counts) -> Float {
+  ratio(counts.syllables, counts.words)
 }
 
 // --- Flesch Reading Ease -------------------------------------------------
@@ -2086,11 +2080,9 @@ fn require_sentences(
 ///
 /// Use `206.835 - 1.015 * words / sentences - 84.6 * syllables / words`. Higher values indicate easier English text. The result can be below zero or above 100; no clamping is applied. Input without words returns `TooFewWords`.
 pub fn flesch_reading_ease(text: String) -> Result(Float, ReadabilityError) {
-  use counts <- result.try(counts_with_a_word(text))
-  let words_per_sentence =
-    int.to_float(counts.words) /. int.to_float(counts.sentences)
-  let syllables_per_word =
-    int.to_float(counts.syllables) /. int.to_float(counts.words)
+  use counts <- result.try(counts_with(text, sentences: 1))
+  let words_per_sentence = words_per_sentence(counts)
+  let syllables_per_word = syllables_per_word(counts)
   Ok(206.835 -. 1.015 *. words_per_sentence -. 84.6 *. syllables_per_word)
 }
 
@@ -2100,11 +2092,9 @@ pub fn flesch_reading_ease(text: String) -> Result(Float, ReadabilityError) {
 ///
 /// Use `0.39 * words / sentences + 11.8 * syllables / words - 15.59`. Return the formula value without clamping. Input without words returns `TooFewWords`.
 pub fn flesch_kincaid_grade(text: String) -> Result(Float, ReadabilityError) {
-  use counts <- result.try(counts_with_a_word(text))
-  let words_per_sentence =
-    int.to_float(counts.words) /. int.to_float(counts.sentences)
-  let syllables_per_word =
-    int.to_float(counts.syllables) /. int.to_float(counts.words)
+  use counts <- result.try(counts_with(text, sentences: 1))
+  let words_per_sentence = words_per_sentence(counts)
+  let syllables_per_word = syllables_per_word(counts)
   Ok(0.39 *. words_per_sentence +. 11.8 *. syllables_per_word -. 15.59)
 }
 
@@ -2114,12 +2104,9 @@ pub fn flesch_kincaid_grade(text: String) -> Result(Float, ReadabilityError) {
 ///
 /// Use `0.4 * (words / sentences + 100 * polysyllables / words)`. A polysyllable has at least three estimated syllables. Do not apply the original formula's exclusions for proper nouns, compounds, or inflected words. Return the formula value without clamping. Input without words returns `TooFewWords`.
 pub fn gunning_fog(text: String) -> Result(Float, ReadabilityError) {
-  use counts <- result.try(counts_with_a_word(text))
-  let words_per_sentence =
-    int.to_float(counts.words) /. int.to_float(counts.sentences)
-  let poly_ratio =
-    100.0 *. int.to_float(counts.polysyllables) /. int.to_float(counts.words)
-  Ok(0.4 *. { words_per_sentence +. poly_ratio })
+  use counts <- result.try(counts_with(text, sentences: 1))
+  let polysyllables_per_100 = ratio(100 * counts.polysyllables, counts.words)
+  Ok(0.4 *. { words_per_sentence(counts) +. polysyllables_per_100 })
 }
 
 // --- SMOG ----------------------------------------------------------------
@@ -2128,9 +2115,7 @@ pub fn gunning_fog(text: String) -> Result(Float, ReadabilityError) {
 ///
 /// Use `1.043 * sqrt(30 * polysyllables / sentences) + 3.1291`. First reject input without words with `TooFewWords`, then reject fewer than 30 sentences with `TooFewSentences`.
 pub fn smog(text: String) -> Result(Float, ReadabilityError) {
-  let counts = build_counts(text)
-  use _ <- result.try(require_words(counts, 1))
-  use _ <- result.try(require_sentences(counts, 30))
+  use counts <- result.try(counts_with(text, sentences: 30))
   Ok(smog_from_counts(counts))
 }
 
@@ -2138,21 +2123,16 @@ pub fn smog(text: String) -> Result(Float, ReadabilityError) {
 ///
 /// Require at least one word and one sentence, returning `TooFewWords` or `TooFewSentences` when the corresponding requirement fails. Short samples extrapolate the formula beyond the sample size required by `smog`.
 pub fn smog_extrapolated(text: String) -> Result(Float, ReadabilityError) {
-  use counts <- result.try(counts_with_a_word(text))
+  use counts <- result.try(counts_with(text, sentences: 1))
   Ok(smog_from_counts(counts))
 }
 
 fn smog_from_counts(counts: Counts) -> Float {
-  let polysyllables = int.to_float(counts.polysyllables)
-  let scale = 30.0 /. int.to_float(counts.sentences)
-  // `polysyllables × scale` is always >= 0 (polysyllables ≥ 0, sentences > 0
-  // by the precondition), so `float.square_root` cannot return Error
-  // here. Default the unreachable branch to 0.0 so the surrounding
-  // Result chain stays in the ReadabilityError domain.
-  let root = case float.square_root(polysyllables *. scale) {
-    Ok(r) -> r
-    Error(_) -> 0.0
-  }
+  let scale = ratio(30, counts.sentences)
+  // The square root of a value that is never negative always exists.
+  let root =
+    float.square_root(int.to_float(counts.polysyllables) *. scale)
+    |> result.unwrap(0.0)
   1.043 *. root +. 3.1291
 }
 
@@ -2164,12 +2144,9 @@ fn smog_from_counts(counts: Counts) -> Float {
 pub fn automated_readability_index(
   text: String,
 ) -> Result(Float, ReadabilityError) {
-  use counts <- result.try(counts_with_a_word(text))
-  let characters_per_word =
-    int.to_float(counts.characters) /. int.to_float(counts.words)
-  let words_per_sentence =
-    int.to_float(counts.words) /. int.to_float(counts.sentences)
-  Ok(4.71 *. characters_per_word +. 0.5 *. words_per_sentence -. 21.43)
+  use counts <- result.try(counts_with(text, sentences: 1))
+  let characters_per_word = ratio(counts.characters, counts.words)
+  Ok(4.71 *. characters_per_word +. 0.5 *. words_per_sentence(counts) -. 21.43)
 }
 
 // --- Coleman–Liau --------------------------------------------------------
@@ -2178,11 +2155,9 @@ pub fn automated_readability_index(
 ///
 /// Use `0.0588 * L - 0.296 * S - 15.8`, where `L` and `S` are letter-like graphemes and sentences per 100 words. Return the formula value without clamping. Input without words returns `TooFewWords`.
 pub fn coleman_liau_index(text: String) -> Result(Float, ReadabilityError) {
-  use counts <- result.try(counts_with_a_word(text))
-  let letters_per_100 =
-    int.to_float(counts.characters) /. int.to_float(counts.words) *. 100.0
-  let sentences_per_100 =
-    int.to_float(counts.sentences) /. int.to_float(counts.words) *. 100.0
+  use counts <- result.try(counts_with(text, sentences: 1))
+  let letters_per_100 = ratio(counts.characters, counts.words) *. 100.0
+  let sentences_per_100 = ratio(counts.sentences, counts.words) *. 100.0
   Ok(0.0588 *. letters_per_100 -. 0.296 *. sentences_per_100 -. 15.8)
 }
 
