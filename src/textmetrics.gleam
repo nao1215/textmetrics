@@ -37,10 +37,15 @@ pub fn count_words(text: String) -> Int {
 }
 
 fn is_letter_like(g: String) -> Bool {
-  case word_class(g) {
-    WordLetter | WordDigit -> True
-    WordFormat | JoinsLetters | JoinsNumbers | JoinsBoth | WordSeparator ->
-      False
+  case string.to_utf_codepoints(g) {
+    [] -> False
+    [first, ..rest] -> {
+      let code = string.utf_codepoint_to_int(first)
+      case is_digit_code(code) {
+        True -> !is_emoji_sequence(code, rest)
+        False -> is_letter_code(code)
+      }
+    }
   }
 }
 
@@ -538,11 +543,8 @@ fn ends_with_silent_e(letters: List(String)) -> Bool {
 ///
 /// Use `count_words`'s boundaries and `count_syllables_in_word`'s heuristic. Input without words returns zero.
 pub fn count_syllables(text: String) -> Int {
-  int.sum(syllables_by_word(nfc_graphemes(text)))
-}
-
-fn syllables_by_word(graphemes: List(String)) -> List(Int) {
-  word_chunks(graphemes) |> list.map(word_syllables)
+  word_chunks(nfc_graphemes(text))
+  |> list.fold(0, fn(acc, w) { acc + word_syllables(w) })
 }
 
 // --- characters / polysyllables / paragraphs ----------------------------
@@ -555,18 +557,26 @@ pub fn count_characters(text: String) -> Int {
 }
 
 fn characters_from_graphemes(graphemes: List(String)) -> Int {
-  list.count(graphemes, is_letter_like)
+  graphemes
+  |> list.fold(0, fn(acc, g) {
+    case is_letter_like(g) {
+      True -> acc + 1
+      False -> acc
+    }
+  })
 }
 
 /// Count words whose estimated syllable count is at least three.
 ///
 /// Use the same word boundaries and syllable heuristic as `count_syllables`. Do not exclude proper nouns or inflected words.
 pub fn count_polysyllables(text: String) -> Int {
-  list.count(syllables_by_word(nfc_graphemes(text)), is_polysyllabic)
-}
-
-fn is_polysyllabic(syllables: Int) -> Bool {
-  syllables >= 3
+  word_chunks(nfc_graphemes(text))
+  |> list.fold(0, fn(acc, w) {
+    case word_syllables(w) >= 3 {
+      True -> acc + 1
+      False -> acc
+    }
+  })
 }
 
 /// Count runs of nonblank lines separated by blank lines.
@@ -667,7 +677,10 @@ fn levenshtein_cells(
 ) -> List(Int) {
   case b, previous_rest {
     [item_b, ..b_rest], [above, ..previous_more] -> {
-      let cost = substitution_cost(item, item_b)
+      let cost = case item == item_b {
+        True -> 0
+        False -> 1
+      }
       let cell = min3(above + 1, left + 1, previous_diagonal + cost)
       levenshtein_cells(item, b_rest, above, previous_more, cell, [cell, ..acc])
     }
@@ -871,13 +884,20 @@ pub fn hamming(left: String, right: String) -> Result(Int, HammingError) {
   let b_length = list.length(b_graphemes)
   case a_length == b_length {
     False -> Error(LengthMismatch(a_length, b_length))
-    True -> Ok(count_mismatches(a_graphemes, b_graphemes))
+    True -> Ok(count_diffs(a_graphemes, b_graphemes, 0))
   }
 }
 
-fn count_mismatches(a: List(String), b: List(String)) -> Int {
-  list.map2(a, b, fn(x, y) { x != y })
-  |> list.count(fn(differs) { differs })
+fn count_diffs(a: List(String), b: List(String), acc: Int) -> Int {
+  case a, b {
+    [], [] -> acc
+    [x, ..xs], [y, ..ys] ->
+      case x == y {
+        True -> count_diffs(xs, ys, acc)
+        False -> count_diffs(xs, ys, acc + 1)
+      }
+    _, _ -> acc
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -1139,8 +1159,10 @@ fn backtrack_blocks(
         })
       let #(current, rows) = row_at(rows, n - cursor.j)
       let #(above, rows) = row_at(rows, n - cursor.j)
-      backtrack_block(cursor, lower, n, current, above, rows)
-      |> backtrack_blocks(earlier, _, n, b)
+      // Not a pipe into `backtrack_blocks`: a capture is not a tail call on
+      // JavaScript, and every block of rows would stay in memory.
+      let cursor = backtrack_block(cursor, lower, n, current, above, rows)
+      backtrack_blocks(earlier, cursor, n, b)
     }
   }
 }
@@ -1240,29 +1262,46 @@ pub type Run(a) {
 
 /// Recover the original list from an edit script's Equal and Delete steps.
 pub fn recover_old(script: List(Edit(a))) -> List(a) {
-  list.filter_map(script, fn(edit) {
-    case edit {
-      Equal(item) | Delete(item) -> Ok(item)
-      Insert(_) -> Error(Nil)
-    }
-  })
+  do_recover_old(script, [])
+}
+
+fn do_recover_old(script: List(Edit(a)), acc: List(a)) -> List(a) {
+  case script {
+    [] -> list.reverse(acc)
+    [Equal(item), ..rest] -> do_recover_old(rest, [item, ..acc])
+    [Delete(item), ..rest] -> do_recover_old(rest, [item, ..acc])
+    [Insert(_), ..rest] -> do_recover_old(rest, acc)
+  }
 }
 
 /// Recover the new list from an edit script's Equal and Insert steps.
 pub fn recover_new(script: List(Edit(a))) -> List(a) {
-  list.filter_map(script, fn(edit) {
-    case edit {
-      Equal(item) | Insert(item) -> Ok(item)
-      Delete(_) -> Error(Nil)
-    }
-  })
+  do_recover_new(script, [])
+}
+
+fn do_recover_new(script: List(Edit(a)), acc: List(a)) -> List(a) {
+  case script {
+    [] -> list.reverse(acc)
+    [Equal(item), ..rest] -> do_recover_new(rest, [item, ..acc])
+    [Insert(item), ..rest] -> do_recover_new(rest, [item, ..acc])
+    [Delete(_), ..rest] -> do_recover_new(rest, acc)
+  }
 }
 
 /// Count insertion and deletion steps in an edit script.
 ///
 /// Equal steps contribute zero. For a script from `myers`, this is the minimum insertion-and-deletion distance.
 pub fn edit_cost(script: List(Edit(a))) -> Int {
-  list.count(script, is_change)
+  do_cost(script, 0)
+}
+
+fn do_cost(script: List(Edit(a)), acc: Int) -> Int {
+  case script {
+    [] -> acc
+    [Equal(_), ..rest] -> do_cost(rest, acc)
+    [Insert(_), ..rest] -> do_cost(rest, acc + 1)
+    [Delete(_), ..rest] -> do_cost(rest, acc + 1)
+  }
 }
 
 fn is_change(edit: Edit(a)) -> Bool {
@@ -1276,24 +1315,54 @@ fn is_change(edit: Edit(a)) -> Bool {
 ///
 /// Empty input returns an empty list.
 pub fn edit_runs(script: List(Edit(a))) -> List(Run(a)) {
-  // From the end, so that both the runs and their elements are built in order.
-  use runs, edit <- list.fold(list.reverse(script), [])
-  case edit, runs {
-    Equal(item), [EqualRun(items), ..rest] -> [
-      EqualRun([item, ..items]),
-      ..rest
-    ]
-    Insert(item), [InsertRun(items), ..rest] -> [
-      InsertRun([item, ..items]),
-      ..rest
-    ]
-    Delete(item), [DeleteRun(items), ..rest] -> [
-      DeleteRun([item, ..items]),
-      ..rest
-    ]
-    Equal(item), _ -> [EqualRun([item]), ..runs]
-    Insert(item), _ -> [InsertRun([item]), ..runs]
-    Delete(item), _ -> [DeleteRun([item]), ..runs]
+  do_runs(script, [])
+}
+
+fn do_runs(script: List(Edit(a)), acc: List(Run(a))) -> List(Run(a)) {
+  case script {
+    [] -> list.reverse(acc)
+    [Equal(item), ..rest] -> {
+      let #(items, remaining) = take_while_equal(rest, [item])
+      do_runs(remaining, [EqualRun(items), ..acc])
+    }
+    [Insert(item), ..rest] -> {
+      let #(items, remaining) = take_while_insert(rest, [item])
+      do_runs(remaining, [InsertRun(items), ..acc])
+    }
+    [Delete(item), ..rest] -> {
+      let #(items, remaining) = take_while_delete(rest, [item])
+      do_runs(remaining, [DeleteRun(items), ..acc])
+    }
+  }
+}
+
+fn take_while_equal(
+  script: List(Edit(a)),
+  acc: List(a),
+) -> #(List(a), List(Edit(a))) {
+  case script {
+    [Equal(item), ..rest] -> take_while_equal(rest, [item, ..acc])
+    [Insert(_), ..] | [Delete(_), ..] | [] -> #(list.reverse(acc), script)
+  }
+}
+
+fn take_while_insert(
+  script: List(Edit(a)),
+  acc: List(a),
+) -> #(List(a), List(Edit(a))) {
+  case script {
+    [Insert(item), ..rest] -> take_while_insert(rest, [item, ..acc])
+    [Equal(_), ..] | [Delete(_), ..] | [] -> #(list.reverse(acc), script)
+  }
+}
+
+fn take_while_delete(
+  script: List(Edit(a)),
+  acc: List(a),
+) -> #(List(a), List(Edit(a))) {
+  case script {
+    [Delete(item), ..rest] -> take_while_delete(rest, [item, ..acc])
+    [Equal(_), ..] | [Insert(_), ..] | [] -> #(list.reverse(acc), script)
   }
 }
 
@@ -1773,7 +1842,7 @@ pub fn to_unified(
     False -> Ok(Nil)
   })
   use _ <- result.try(validate_unified_lines(script))
-  case list.any(script, is_change) {
+  case has_changes(script) {
     False -> Ok("")
     True -> {
       let header = "--- " <> old_name <> "\n+++ " <> new_name <> "\n"
@@ -1812,12 +1881,22 @@ fn validate_unified_name(
 fn validate_unified_lines(
   script: List(Edit(String)),
 ) -> Result(Nil, UnifiedError) {
-  list.try_each(script, fn(edit) {
-    case string.contains(edit.item, "\n") {
-      True -> Error(LineContainsNewline(edit.item))
-      False -> Ok(Nil)
-    }
-  })
+  case script {
+    [] -> Ok(Nil)
+    [edit, ..rest] ->
+      case string.contains(edit.item, "\n") {
+        True -> Error(LineContainsNewline(edit.item))
+        False -> validate_unified_lines(rest)
+      }
+  }
+}
+
+fn has_changes(script: List(Edit(String))) -> Bool {
+  case script {
+    [] -> False
+    [Equal(_), ..rest] -> has_changes(rest)
+    [Insert(_), ..] | [Delete(_), ..] -> True
+  }
 }
 
 // An edit with the numbers of the next old and new line before it.
@@ -1917,15 +1996,32 @@ fn emit_hunk(events: List(LineEvent)) -> String {
   case events {
     [] -> ""
     [LineEvent(old_line:, new_line:, ..), ..] -> {
-      let edits = list.map(events, fn(event) { event.edit })
-      let header =
-        "@@ -"
-        <> format_range(old_line, list.length(recover_old(edits)))
-        <> " +"
-        <> format_range(new_line, list.length(recover_new(edits)))
-        <> " @@\n"
-      header <> string.concat(list.map(edits, edit_to_line))
+      let #(old_count, new_count, body) = hunk_body(events, 0, 0, "")
+      "@@ -"
+      <> format_range(old_line, old_count)
+      <> " +"
+      <> format_range(new_line, new_count)
+      <> " @@\n"
+      <> body
     }
+  }
+}
+
+// The lines of a hunk, with how many of them are in the old and new text.
+fn hunk_body(
+  events: List(LineEvent),
+  old_count: Int,
+  new_count: Int,
+  body: String,
+) -> #(Int, Int, String) {
+  case events {
+    [] -> #(old_count, new_count, body)
+    [LineEvent(edit: Equal(line), ..), ..rest] ->
+      hunk_body(rest, old_count + 1, new_count + 1, body <> " " <> line <> "\n")
+    [LineEvent(edit: Delete(line), ..), ..rest] ->
+      hunk_body(rest, old_count + 1, new_count, body <> "-" <> line <> "\n")
+    [LineEvent(edit: Insert(line), ..), ..rest] ->
+      hunk_body(rest, old_count, new_count + 1, body <> "+" <> line <> "\n")
   }
 }
 
@@ -1936,14 +2032,6 @@ fn format_range(line: Int, count: Int) -> String {
     0 -> int.to_string(line - 1) <> ",0"
     1 -> int.to_string(line)
     _ -> int.to_string(line) <> "," <> int.to_string(count)
-  }
-}
-
-fn edit_to_line(edit: Edit(String)) -> String {
-  case edit {
-    Equal(line) -> " " <> line <> "\n"
-    Delete(line) -> "-" <> line <> "\n"
-    Insert(line) -> "+" <> line <> "\n"
   }
 }
 
@@ -2040,13 +2128,22 @@ type Counts {
 
 fn build_counts(text: String) -> Counts {
   let graphemes = nfc_graphemes(text)
-  let syllables = syllables_by_word(graphemes)
+  let words = word_chunks(graphemes)
+  let #(syllables, polysyllables) =
+    list.fold(words, #(0, 0), fn(totals, word) {
+      let syllables = word_syllables(word)
+      let polysyllabic = case syllables >= 3 {
+        True -> 1
+        False -> 0
+      }
+      #(totals.0 + syllables, totals.1 + polysyllabic)
+    })
   Counts(
-    words: list.length(syllables),
+    words: list.length(words),
     sentences: sentences_from_graphemes(graphemes),
-    syllables: int.sum(syllables),
+    syllables:,
     characters: characters_from_graphemes(graphemes),
-    polysyllables: list.count(syllables, is_polysyllabic),
+    polysyllables:,
   )
 }
 
@@ -2216,7 +2313,7 @@ fn jaro_graphemes(
           }
         })
       // Half the mismatches, rounded down, as in Winkler's strcmp95.
-      let transpositions = count_mismatches(left_matches, right_matches) / 2
+      let transpositions = count_diffs(left_matches, right_matches, 0) / 2
       {
         ratio(matches, left_length)
         +. ratio(matches, right_length)
