@@ -628,7 +628,7 @@ pub fn levenshtein_similarity(left: String, right: String) -> Float {
     0 -> 1.0
     longest -> {
       let distance = levenshtein_list(a_graphemes, b_graphemes)
-      1.0 -. int.to_float(distance) /. int.to_float(longest)
+      1.0 -. ratio(distance, longest)
     }
   }
 }
@@ -637,65 +637,41 @@ pub fn levenshtein_similarity(left: String, right: String) -> Float {
 ///
 /// Compare elements with equality. Do not normalize strings stored inside the lists. Empty lists follow the same rules as `levenshtein`.
 pub fn levenshtein_list(left: List(t), right: List(t)) -> Int {
-  let m = list.length(left)
-  let n = list.length(right)
-  case m, n {
-    0, _ -> n
-    _, 0 -> m
-    // The distance is symmetric; the shorter list sets the row length.
-    _, _ if m < n -> levenshtein_outer(right, left, int_range_inclusive(0, m), 1)
-    _, _ -> levenshtein_outer(left, right, int_range_inclusive(0, n), 1)
+  // The distance is symmetric; the shorter list sets the row length.
+  case list.length(left) < list.length(right) {
+    True -> levenshtein_rows(right, left)
+    False -> levenshtein_rows(left, right)
   }
 }
 
-fn levenshtein_outer(
-  remaining_a: List(t),
-  right_items: List(t),
-  previous_row: List(Int),
-  i: Int,
-) -> Int {
-  case remaining_a {
-    [] -> last_or_zero(previous_row)
-    [left_item, ..rest] -> {
-      let current_row = case previous_row {
-        [previous_first, ..previous_tail] ->
-          levenshtein_inner(
-            left_item,
-            right_items,
-            previous_first,
-            previous_tail,
-            i,
-            [i],
-          )
-        [] -> [i]
-      }
-      levenshtein_outer(rest, right_items, current_row, i + 1)
-    }
+fn levenshtein_rows(a: List(t), b: List(t)) -> Int {
+  list.fold(a, first_row(b), fn(row, item) { levenshtein_row(item, b, row) })
+  |> last_or_zero
+}
+
+fn levenshtein_row(item: t, b: List(t), previous: List(Int)) -> List(Int) {
+  case previous {
+    [first, ..rest] ->
+      levenshtein_cells(item, b, first, rest, first + 1, [first + 1])
+    [] -> []
   }
 }
 
-fn levenshtein_inner(
-  left_item: t,
-  right_items: List(t),
-  prev_diag: Int,
-  previous_cells: List(Int),
-  curr_left: Int,
+fn levenshtein_cells(
+  item: t,
+  b: List(t),
+  previous_diagonal: Int,
+  previous_rest: List(Int),
+  left: Int,
   acc: List(Int),
 ) -> List(Int) {
-  case right_items, previous_cells {
-    [], _ -> list.reverse(acc)
-    _, [] -> list.reverse(acc)
-    [right_item, ..bs_rest], [prev_above, ..prev_more] -> {
-      let sub_cost = case left_item == right_item {
-        True -> 0
-        False -> 1
-      }
-      let curr_j = min3(prev_above + 1, curr_left + 1, prev_diag + sub_cost)
-      levenshtein_inner(left_item, bs_rest, prev_above, prev_more, curr_j, [
-        curr_j,
-        ..acc
-      ])
+  case b, previous_rest {
+    [item_b, ..b_rest], [above, ..previous_more] -> {
+      let cost = substitution_cost(item, item_b)
+      let cell = min3(above + 1, left + 1, previous_diagonal + cost)
+      levenshtein_cells(item, b_rest, above, previous_more, cell, [cell, ..acc])
     }
+    _, _ -> list.reverse(acc)
   }
 }
 
@@ -703,37 +679,22 @@ fn levenshtein_inner(
 ///
 /// Insertion, deletion, substitution, and transposition each cost one. A substring may participate in more than one edit. For example, `"CA"` to `"ABC"` has distance two; `optimal_string_alignment` gives three.
 pub fn damerau_levenshtein(left: String, right: String) -> Int {
-  damerau_levenshtein_graphemes(nfc_graphemes(left), nfc_graphemes(right))
+  let b = nfc_graphemes(right)
+  damerau_levenshtein_rows(nfc_graphemes(left), b, first_row(b), dict.new())
 }
 
 // Lowrance-Wagner. Row `i` of the table needs, besides row `i - 1`, the
 // row before the last occurrence of `b[j]` in `a`; only those rows are
 // kept, one per distinct grapheme of `a`, indexed for random access.
-fn damerau_levenshtein_graphemes(a: List(String), b: List(String)) -> Int {
-  case a, b {
-    [], _ -> list.length(b)
-    _, [] -> list.length(a)
-    _, _ ->
-      damerau_levenshtein_rows(
-        a,
-        b,
-        1,
-        int_range_inclusive(0, list.length(b)),
-        dict.new(),
-      )
-  }
-}
-
 fn damerau_levenshtein_rows(
   remaining_a: List(t),
   b: List(t),
-  i: Int,
   previous: List(Int),
   rows_before_last: Dict(t, #(Int, Array(Int))),
 ) -> Int {
   case remaining_a, previous {
-    [], _ -> last_or_zero(previous)
     [item, ..rest], [previous_first, ..previous_rest] -> {
+      let i = previous_first + 1
       let row =
         damerau_levenshtein_row(
           DamerauRow(item:, i:, rows_before_last:, j: 1, last_match_column: 0),
@@ -746,12 +707,11 @@ fn damerau_levenshtein_rows(
       damerau_levenshtein_rows(
         rest,
         b,
-        i + 1,
         row,
         dict.insert(rows_before_last, item, #(i, array_from_list(previous))),
       )
     }
-    [_, ..], [] -> 0
+    _, _ -> last_or_zero(previous)
   }
 }
 
@@ -778,20 +738,16 @@ fn damerau_levenshtein_row(
     [item_b, ..b_rest], [above, ..previous_more] -> {
       let DamerauRow(item:, i:, rows_before_last:, j:, last_match_column:) =
         state
-      let cost = case item == item_b {
-        True -> 0
-        False -> 1
-      }
-      let best = min3(previous_diagonal + cost, left + 1, above + 1)
+      let cost = substitution_cost(item, item_b)
+      let best = min3(above + 1, left + 1, previous_diagonal + cost)
       // Transposition through the last `item_b` in `a` (row `k`) and the
       // last `item` in `b` (column `last_match_column`).
       let best = case dict.get(rows_before_last, item_b), last_match_column {
         Ok(#(k, row_before_k)), l if l > 0 ->
-          case array_get(row_before_k, l - 1) {
-            Ok(value) ->
-              int.min(best, value + { i - k - 1 } + 1 + { j - l - 1 })
-            Error(Nil) -> best
-          }
+          int.min(
+            best,
+            array_at(row_before_k, l - 1) + { i - k - 1 } + 1 + { j - l - 1 },
+          )
         _, _ -> best
       }
       let last_match_column = case cost {
@@ -815,18 +771,12 @@ fn damerau_levenshtein_row(
 ///
 /// Normalize strings to NFC and compare graphemes. This restricted distance can exceed `damerau_levenshtein` and does not satisfy the triangle inequality.
 pub fn optimal_string_alignment(left: String, right: String) -> Int {
-  osa_graphemes(nfc_graphemes(left), nfc_graphemes(right))
-}
-
-fn osa_graphemes(a: List(String), b: List(String)) -> Int {
-  let m = list.length(a)
-  let n = list.length(b)
-  case m, n {
-    0, _ -> n
-    _, 0 -> m
-    // OSA is symmetric; the shorter list sets the row length.
-    _, _ if m < n -> osa_rows(b, a, [], int_range_inclusive(0, m), [])
-    _, _ -> osa_rows(a, b, [], int_range_inclusive(0, n), [])
+  let a = nfc_graphemes(left)
+  let b = nfc_graphemes(right)
+  // The distance is symmetric; the shorter list sets the row length.
+  case list.length(a) < list.length(b) {
+    True -> osa_rows(b, a, [], first_row(a), [])
+    False -> osa_rows(a, b, [], first_row(b), [])
   }
 }
 
@@ -841,12 +791,11 @@ fn osa_rows(
   before_previous: List(Int),
 ) -> Int {
   case remaining_a, previous {
-    [], _ -> last_or_zero(previous)
     [item, ..rest], [previous_first, ..previous_rest] -> {
       let i = previous_first + 1
       let row =
         osa_row(
-          OsaRow(item:, previous_a:, previous_b: [], j: 1),
+          OsaRow(item:, previous_a:, previous_b: []),
           b,
           previous_first,
           previous_rest,
@@ -856,15 +805,17 @@ fn osa_rows(
         )
       osa_rows(rest, b, remaining_a, row, previous)
     }
-    [_, ..], [] -> 0
+    _, _ -> last_or_zero(previous)
   }
 }
 
+// `previous_b` starts with `b[j - 1]`, or is empty in column 1.
 type OsaRow(t) {
-  OsaRow(item: t, previous_a: List(t), previous_b: List(t), j: Int)
+  OsaRow(item: t, previous_a: List(t), previous_b: List(t))
 }
 
-// `two_back` starts at column `j - 2` of row `i - 2` once `j >= 2`.
+// `two_back` starts at column `j - 2` of row `i - 2` from column 2 on, and
+// is empty in row 1.
 fn osa_row(
   state: OsaRow(t),
   b: List(t),
@@ -876,26 +827,19 @@ fn osa_row(
 ) -> List(Int) {
   case b, previous_rest {
     [item_b, ..b_rest], [above, ..previous_more] -> {
-      let OsaRow(item:, previous_a:, previous_b:, j:) = state
-      let cost = case item == item_b {
-        True -> 0
-        False -> 1
-      }
+      let OsaRow(item:, previous_a:, previous_b:) = state
+      let cost = substitution_cost(item, item_b)
       let best = min3(above + 1, left + 1, previous_diagonal + cost)
-      let #(best, two_back) = case j >= 2, two_back {
-        True, [diagonal_two_back, ..two_back_rest] -> {
-          let best = case previous_a, previous_b {
-            [before_item, ..], [before_item_b, ..]
-              if item == before_item_b && before_item == item_b
-            -> int.min(best, diagonal_two_back + 1)
-            _, _ -> best
+      let #(best, two_back) = case previous_a, previous_b, two_back {
+        [before_item, ..], [before_item_b, ..], [diagonal_two_back, ..later] ->
+          case item == before_item_b && before_item == item_b {
+            True -> #(int.min(best, diagonal_two_back + 1), later)
+            False -> #(best, later)
           }
-          #(best, two_back_rest)
-        }
-        _, _ -> #(best, two_back)
+        _, _, _ -> #(best, two_back)
       }
       osa_row(
-        OsaRow(..state, previous_b: b, j: j + 1),
+        OsaRow(..state, previous_b: b),
         b_rest,
         above,
         previous_more,
@@ -927,20 +871,13 @@ pub fn hamming(left: String, right: String) -> Result(Int, HammingError) {
   let b_length = list.length(b_graphemes)
   case a_length == b_length {
     False -> Error(LengthMismatch(a_length, b_length))
-    True -> Ok(count_diffs(a_graphemes, b_graphemes, 0))
+    True -> Ok(count_mismatches(a_graphemes, b_graphemes))
   }
 }
 
-fn count_diffs(a: List(String), b: List(String), acc: Int) -> Int {
-  case a, b {
-    [], [] -> acc
-    [x, ..xs], [y, ..ys] ->
-      case x == y {
-        True -> count_diffs(xs, ys, acc)
-        False -> count_diffs(xs, ys, acc + 1)
-      }
-    _, _ -> acc
-  }
+fn count_mismatches(a: List(String), b: List(String)) -> Int {
+  list.map2(a, b, fn(x, y) { x != y })
+  |> list.count(fn(differs) { differs })
 }
 
 // ---------------------------------------------------------------------
@@ -951,19 +888,20 @@ fn last_or_zero(row: List(Int)) -> Int {
   result.unwrap(list.last(row), 0)
 }
 
-fn int_range_inclusive(start: Int, end: Int) -> List(Int) {
-  int_range_inclusive_loop(start, end, [])
+// Row 0 of a distance table: the numbers from 0 to the length of `items`.
+fn first_row(items: List(t)) -> List(Int) {
+  [0, ..list.index_map(items, fn(_, index) { index + 1 })]
 }
 
-fn int_range_inclusive_loop(
-  current: Int,
-  end: Int,
-  acc: List(Int),
-) -> List(Int) {
-  case current > end {
-    True -> list.reverse(acc)
-    False -> int_range_inclusive_loop(current + 1, end, [current, ..acc])
+fn substitution_cost(a: t, b: t) -> Int {
+  case a == b {
+    True -> 0
+    False -> 1
   }
+}
+
+fn ratio(part: Int, whole: Int) -> Float {
+  int.to_float(part) /. int.to_float(whole)
 }
 
 fn min3(a: Int, b: Int, c: Int) -> Int {
@@ -1046,7 +984,7 @@ pub fn sorensen_dice(
           let a_multiset = list.fold(a_ngrams, dict.new(), increment_count)
           let b_multiset = list.fold(b_ngrams, dict.new(), increment_count)
           let shared = intersection_size(a_multiset, b_multiset)
-          Ok(int.to_float(2 * shared) /. int.to_float(total))
+          Ok(ratio(2 * shared, total))
         }
       }
     }
@@ -1081,60 +1019,36 @@ fn intersection_size(a: Dict(String, Int), b: Dict(String, Int)) -> Int {
 ///
 /// Compare elements directly without string normalization. Return zero when either list is empty.
 pub fn longest_common_subsequence_length(left: List(t), right: List(t)) -> Int {
-  let n = list.length(right)
-  case left, right {
-    [], _ -> 0
-    _, [] -> 0
-    _, _ -> {
-      let initial_prev = list.repeat(0, n + 1)
-      lcs_length_outer(left, right, initial_prev)
-    }
+  let first_row = list.repeat(0, list.length(right) + 1)
+  list.fold(left, first_row, fn(row, item) { next_row(item, right, row) })
+  |> last_or_zero
+}
+
+// Row `i + 1` of the table from row `i`, where `item` is `a[i]`.
+fn next_row(item: t, b: List(t), row: List(Int)) -> List(Int) {
+  case row {
+    [_, ..rest] -> lcs_length_cells(item, b, 0, rest, 0, [0])
+    [] -> []
   }
 }
 
-fn lcs_length_outer(
-  remaining_a: List(t),
-  right_items: List(t),
-  previous_row: List(Int),
-) -> Int {
-  case remaining_a {
-    [] ->
-      case list.last(previous_row) {
-        Ok(v) -> v
-        Error(_) -> 0
-      }
-    [left_item, ..rest] -> {
-      let current_row = case previous_row {
-        [_, ..previous_tail] ->
-          lcs_length_inner(left_item, right_items, 0, previous_tail, 0, [0])
-        [] -> [0]
-      }
-      lcs_length_outer(rest, right_items, current_row)
-    }
-  }
-}
-
-fn lcs_length_inner(
-  left_item: t,
-  right_items: List(t),
-  prev_diag: Int,
-  previous_cells: List(Int),
-  curr_left: Int,
+fn lcs_length_cells(
+  item: t,
+  b: List(t),
+  previous_diagonal: Int,
+  previous_rest: List(Int),
+  left: Int,
   acc: List(Int),
 ) -> List(Int) {
-  case right_items, previous_cells {
-    [], _ -> list.reverse(acc)
-    _, [] -> list.reverse(acc)
-    [right_item, ..bs_rest], [prev_above, ..prev_more] -> {
-      let curr_j = case left_item == right_item {
-        True -> prev_diag + 1
-        False -> int.max(prev_above, curr_left)
+  case b, previous_rest {
+    [item_b, ..b_rest], [above, ..previous_more] -> {
+      let cell = case item == item_b {
+        True -> previous_diagonal + 1
+        False -> int.max(above, left)
       }
-      lcs_length_inner(left_item, bs_rest, prev_above, prev_more, curr_j, [
-        curr_j,
-        ..acc
-      ])
+      lcs_length_cells(item, b_rest, above, previous_more, cell, [cell, ..acc])
     }
+    _, _ -> list.reverse(acc)
   }
 }
 
@@ -1144,27 +1058,20 @@ fn lcs_length_inner(
 pub fn longest_common_subsequence(left: List(t), right: List(t)) -> List(t) {
   let m = list.length(left)
   let n = list.length(right)
-  case m == 0 || n == 0 {
-    True -> []
-    False -> {
-      let block = block_size(m, 1)
-      let first_row = list.repeat(0, n + 1)
-      let checkpoints =
-        forward_checkpoints(left, right, block, 0, first_row, [
-          Checkpoint(index: 0, row: first_row, rest_of_a: left),
-        ])
-      backtrack_blocks(
-        checkpoints,
-        m,
-        n,
-        n,
-        list.reverse(left),
-        list.reverse(right),
-        right,
-        [],
-      )
-    }
-  }
+  let first_row = list.repeat(0, n + 1)
+  let checkpoints =
+    forward_checkpoints(left, right, block_size(m, 1), 0, first_row, [
+      Checkpoint(index: 0, row: first_row, rest_of_a: left),
+    ])
+  let end =
+    Cursor(
+      i: m,
+      j: n,
+      reversed_a: list.reverse(left),
+      reversed_b: list.reverse(right),
+      acc: [],
+    )
+  backtrack_blocks(checkpoints, end, n, right)
 }
 
 // The table is never held in full. The forward pass keeps every
@@ -1180,14 +1087,6 @@ fn block_size(m: Int, size: Int) -> Int {
   case size * size >= m {
     True -> size
     False -> block_size(m, size + 1)
-  }
-}
-
-// Row `i + 1` of the table from row `i`, where `item` is `a[i]`.
-fn next_row(item: t, b: List(t), row: List(Int)) -> List(Int) {
-  case row {
-    [_, ..rest] -> lcs_length_inner(item, b, 0, rest, 0, [0])
-    [] -> [0]
   }
 }
 
@@ -1216,49 +1115,34 @@ fn forward_checkpoints(
 
 // `i` and `j` are the current cell; `reversed_a` and `reversed_b` start
 // with `a[i - 1]` and `b[j - 1]`.
+type Cursor(t) {
+  Cursor(i: Int, j: Int, reversed_a: List(t), reversed_b: List(t), acc: List(t))
+}
+
 fn backtrack_blocks(
   checkpoints: List(Checkpoint(t)),
-  i: Int,
-  j: Int,
+  cursor: Cursor(t),
   n: Int,
-  reversed_a: List(t),
-  reversed_b: List(t),
   b: List(t),
-  acc: List(t),
 ) -> List(t) {
-  case checkpoints, i > 0 && j > 0 {
-    [Checkpoint(index: lower, row:, rest_of_a:), ..earlier], True -> {
+  case checkpoints, cursor.reversed_b {
+    [], _ | _, [] -> cursor.acc
+    [Checkpoint(index: lower, row:, rest_of_a:), ..earlier], [_, ..] -> {
       // Rows `i` down to `lower`, each reversed so that it is read from
       // column `n` down to column 0.
-      let rows =
-        list.take(rest_of_a, i - lower)
+      let #(_, rows) =
+        list.take(rest_of_a, cursor.i - lower)
         |> list.fold(#(row, [list.reverse(row)]), fn(state, item) {
           let #(previous, rows) = state
           let next = next_row(item, b, previous)
           #(next, [list.reverse(next), ..rows])
         })
-      case rows.1 {
-        [current, above, ..rest] -> {
-          let #(i, j, reversed_a, reversed_b, acc) =
-            backtrack_block(
-              Cursor(i:, j:, reversed_a:, reversed_b:, acc:),
-              lower,
-              n,
-              list.drop(current, n - j),
-              list.drop(above, n - j),
-              rest,
-            )
-          backtrack_blocks(earlier, i, j, n, reversed_a, reversed_b, b, acc)
-        }
-        _ -> acc
-      }
+      let #(current, rows) = row_at(rows, n - cursor.j)
+      let #(above, rows) = row_at(rows, n - cursor.j)
+      backtrack_block(cursor, lower, n, current, above, rows)
+      |> backtrack_blocks(earlier, _, n, b)
     }
-    _, _ -> acc
   }
-}
-
-type Cursor(t) {
-  Cursor(i: Int, j: Int, reversed_a: List(t), reversed_b: List(t), acc: List(t))
 }
 
 // `current` and `above` are rows `i` and `i - 1` from column `j` down;
@@ -1270,9 +1154,9 @@ fn backtrack_block(
   current: List(Int),
   above: List(Int),
   rest: List(List(Int)),
-) -> #(Int, Int, List(t), List(t), List(t)) {
+) -> Cursor(t) {
   let Cursor(i:, j:, reversed_a:, reversed_b:, acc:) = cursor
-  case i > lower && j > 0, reversed_a, reversed_b {
+  case i > lower, reversed_a, reversed_b {
     True, [item_a, ..more_a], [item_b, ..more_b] ->
       case item_a == item_b {
         True -> {
@@ -1292,8 +1176,9 @@ fn backtrack_block(
             next_rest,
           )
         }
-        False ->
-          case first(above) >= first(list.drop(current, 1)) {
+        False -> {
+          let current_rest = list.drop(current, 1)
+          case first(above) >= first(current_rest) {
             True -> {
               let #(next_above, next_rest) = row_at(rest, n - j)
               backtrack_block(
@@ -1310,13 +1195,14 @@ fn backtrack_block(
                 Cursor(..cursor, j: j - 1, reversed_b: more_b),
                 lower,
                 n,
-                list.drop(current, 1),
+                current_rest,
                 list.drop(above, 1),
                 rest,
               )
           }
+        }
       }
-    _, _, _ -> #(i, j, reversed_a, reversed_b, acc)
+    _, _, _ -> cursor
   }
 }
 
@@ -2428,8 +2314,8 @@ pub fn coleman_liau_index(text: String) -> Result(Float, ReadabilityError) {
   Ok(0.0588 *. letters_per_100 -. 0.296 *. sentences_per_100 -. 15.8)
 }
 
-/// Jaro-Winkler with the prefix boost applied only when the Jaro score
-/// is above 0.7. The caller validates `prefix_scale` and `prefix_max`.
+// Jaro-Winkler with the prefix boost applied only when the Jaro score
+// is above 0.7. The caller validates `prefix_scale` and `prefix_max`.
 fn jaro_winkler_graphemes(
   left_graphemes: List(String),
   right_graphemes: List(String),
@@ -2456,61 +2342,40 @@ fn jaro_winkler_graphemes(
 
 const boost_threshold = 0.7
 
-/// Jaro similarity; `1.0` for two empty lists and `0.0` when exactly
-/// one is empty.
+// Jaro similarity; `1.0` for two empty lists and `0.0` when exactly one
+// is empty.
 fn jaro_graphemes(
   left_graphemes: List(String),
   right_graphemes: List(String),
 ) -> Float {
   let left_length = list.length(left_graphemes)
   let right_length = list.length(right_graphemes)
-  case left_length, right_length {
+  let window = int.max(0, int.max(left_length, right_length) / 2 - 1)
+  let indexed_right =
+    list.index_map(right_graphemes, fn(item, index) { #(index, item) })
+  let #(left_matches, matched_right_indices) =
+    find_matches(left_graphemes, 0, indexed_right, window, [], set.new())
+  case list.length(left_matches), left_length + right_length {
     0, 0 -> 1.0
     0, _ -> 0.0
-    _, 0 -> 0.0
-    _, _ -> {
-      let window = int.max(0, int.max(left_length, right_length) / 2 - 1)
-      let indexed_right =
-        list.index_map(right_graphemes, fn(item, index) { #(index, item) })
-      let #(left_matches, matched_right_indices) =
-        find_matches(
-          left_graphemes,
-          0,
-          indexed_right,
-          window,
-          right_length,
-          [],
-          set.new(),
-        )
-      case left_matches {
-        [] -> 0.0
-        _ -> {
-          // Matched graphemes of `b` in `b` order, paired with those of
-          // `a` in `a` order.
-          let right_matches =
-            list.filter_map(indexed_right, fn(entry) {
-              case set.contains(matched_right_indices, entry.0) {
-                True -> Ok(entry.1)
-                False -> Error(Nil)
-              }
-            })
-          let half_transpositions =
-            list.map2(left_matches, right_matches, fn(x, y) { x != y })
-            |> list.count(fn(differs) { differs })
-          let matches = int.to_float(list.length(left_matches))
-          // Half the mismatches, rounded down, as in Winkler's strcmp95.
-          let transpositions = int.to_float(half_transpositions / 2)
-          {
-            matches
-            /. int.to_float(left_length)
-            +. matches
-            /. int.to_float(right_length)
-            +. { matches -. transpositions }
-            /. matches
+    matches, _ -> {
+      // Matched graphemes of `b` in `b` order, paired with those of
+      // `a` in `a` order.
+      let right_matches =
+        list.filter_map(indexed_right, fn(entry) {
+          case set.contains(matched_right_indices, entry.0) {
+            True -> Ok(entry.1)
+            False -> Error(Nil)
           }
-          /. 3.0
-        }
+        })
+      // Half the mismatches, rounded down, as in Winkler's strcmp95.
+      let transpositions = count_mismatches(left_matches, right_matches) / 2
+      {
+        ratio(matches, left_length)
+        +. ratio(matches, right_length)
+        +. ratio(matches - transpositions, matches)
       }
+      /. 3.0
     }
   }
 }
@@ -2524,7 +2389,6 @@ fn find_matches(
   i: Int,
   window_start: List(#(Int, String)),
   window: Int,
-  right_length: Int,
   left_matches: List(String),
   matched_right_indices: Set(Int),
 ) -> #(List(String), Set(Int)) {
@@ -2535,7 +2399,7 @@ fn find_matches(
         find_match_in_window(
           item,
           window_start,
-          int.min(right_length - 1, i + window),
+          i + window,
           matched_right_indices,
         )
       {
@@ -2551,7 +2415,6 @@ fn find_matches(
         i + 1,
         window_start,
         window,
-        right_length,
         left_matches,
         matched_right_indices,
       )
