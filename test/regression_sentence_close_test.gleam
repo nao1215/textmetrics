@@ -35,3 +35,8 @@ pub fn multi_period_abbreviation_before_a_closer_test() {
   textmetrics.count_sentences("(e.g.) Next one.") |> should.equal(2)
   textmetrics.count_sentences("It was 5 p.m.) then more.") |> should.equal(1)
 }
+
+pub fn closer_after_an_abbreviation_or_a_word_is_content_test() {
+  textmetrics.count_sentences("Dr.)") |> should.equal(1)
+  textmetrics.count_sentences("a)") |> should.equal(1)
+}

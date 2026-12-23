@@ -1,4 +1,5 @@
 import gleam/list
+import gleam/string
 import gleeunit/should
 import textmetrics
 
@@ -80,4 +81,19 @@ pub fn sequence_two_lcs_is_valid_test() {
   list.length(result) |> should.equal(2)
   is_subsequence(result, of: a) |> should.be_true
   is_subsequence(result, of: b) |> should.be_true
+}
+
+// Several longest subsequences exist here. The choice is not promised to
+// callers, but a change of the search must not alter it by accident.
+pub fn choice_between_equally_long_subsequences_test() {
+  let lcs = fn(left, right) {
+    textmetrics.longest_common_subsequence(
+      string.to_graphemes(left),
+      string.to_graphemes(right),
+    )
+    |> string.concat
+  }
+  lcs("abcabbaacbbcabca", "cbabacacabbccaba") |> should.equal("babaacbbcaba")
+  lcs("abcdefghij", "jihgfedcba") |> should.equal("a")
+  lcs("xaybzcxdyezf", "abzxcdyyefx") |> should.equal("abzcdyef")
 }

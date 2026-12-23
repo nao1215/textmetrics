@@ -93,3 +93,12 @@ pub fn questions_and_bangs_still_terminate_test() -> Nil {
 pub fn empty_input_test() -> Nil {
   textmetrics.count_sentences("") |> should.equal(0)
 }
+
+pub fn weekday_abbreviations_test() -> Nil {
+  textmetrics.count_sentences("On Mon. they met.") |> should.equal(1)
+  textmetrics.count_sentences("On Thurs. they met.") |> should.equal(1)
+}
+
+pub fn dotted_name_with_a_long_part_ends_the_sentence_test() -> Nil {
+  textmetrics.count_sentences("Use abc.de. then stop.") |> should.equal(2)
+}
