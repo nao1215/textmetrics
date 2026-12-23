@@ -37,18 +37,10 @@ pub fn count_words(text: String) -> Int {
 }
 
 fn is_letter_like(g: String) -> Bool {
-  case string.to_utf_codepoints(g) {
-    [] -> False
-    [first, ..rest] -> {
-      let code = string.utf_codepoint_to_int(first)
-      case is_letter_like_code(code) {
-        True -> !is_emoji_sequence(code, rest)
-        // Word_Break=Numeric outside the letter-like categories, such as
-        // U+066B ARABIC DECIMAL SEPARATOR and the Prepend number signs
-        // U+0600..U+0605 that begin a grapheme with the digits after them.
-        False -> code >= 0x80 && unicode_category.is_word_numeric(code)
-      }
-    }
+  case word_class(g) {
+    WordLetter | WordDigit -> True
+    WordFormat | JoinsLetters | JoinsNumbers | JoinsBoth | WordSeparator ->
+      False
   }
 }
 
@@ -71,35 +63,34 @@ fn word_class(g: String) -> WordClass {
     [] -> WordSeparator
     [first, ..rest] -> {
       let code = string.utf_codepoint_to_int(first)
-      case is_letter_like_code(code) {
-        True ->
-          case is_emoji_sequence(code, rest), is_digit_code(code) {
-            True, _ -> WordSeparator
-            False, True -> WordDigit
-            False, False -> WordLetter
+      case is_digit_code(code), is_letter_code(code) {
+        True, _ ->
+          case is_emoji_sequence(code, rest) {
+            True -> WordSeparator
+            False -> WordDigit
           }
-        False ->
-          case code >= 0x80 && unicode_category.is_word_numeric(code) {
-            True -> WordDigit
-            False -> non_letter_class(code)
-          }
+        False, True -> WordLetter
+        False, False -> non_letter_class(code)
       }
     }
   }
 }
 
-fn is_letter_like_code(n: Int) -> Bool {
+// Letters, and the marks that count as letters. Every code point that
+// `is_digit_code` accepts is handled before this is asked.
+fn is_letter_code(n: Int) -> Bool {
   case n {
-    // ASCII letters
     _ if n >= 0x41 && n <= 0x5a -> True
     _ if n >= 0x61 && n <= 0x7a -> True
-    // ASCII digits
-    _ if n >= 0x30 && n <= 0x39 -> True
     _ if n < 0x80 -> False
     _ -> !unicode_category.is_non_letter(n)
   }
 }
 
+// Digits, including the Word_Break=Numeric characters outside the digit
+// categories, such as U+066B ARABIC DECIMAL SEPARATOR and the Prepend
+// number signs U+0600..U+0605 that begin a grapheme with the digits after
+// them.
 fn is_digit_code(n: Int) -> Bool {
   case n < 0x80 {
     True -> n >= 0x30 && n <= 0x39
@@ -169,16 +160,9 @@ fn fold_words_loop(
           fold_words_loop(rest, [g, ..current], class, acc, add)
         WordFormat, [] -> fold_words_loop(rest, [], last, acc, add)
         WordFormat, _ -> fold_words_loop(rest, [g, ..current], last, acc, add)
-        WordSeparator, _ | _, [] ->
-          fold_words_loop(
-            rest,
-            [],
-            WordSeparator,
-            finish_word(current, acc, add),
-            add,
-          )
-        joiner, _ ->
-          case joins(joiner, last, next_word_class(rest)) {
+        WordSeparator, _ | JoinsLetters, _ | JoinsNumbers, _ | JoinsBoth, _ ->
+          // Outside a word `last` is `WordSeparator`, so nothing joins.
+          case joins(class, last, next_word_class(rest)) {
             True -> fold_words_loop(rest, [g, ..current], last, acc, add)
             False ->
               fold_words_loop(
@@ -239,12 +223,10 @@ pub fn count_sentences(text: String) -> Int {
 }
 
 fn sentences_from_graphemes(graphemes: List(String)) -> Int {
-  case has_non_whitespace(graphemes) {
-    False -> 0
-    True -> sentence_loop(graphemes, False, False, empty_word, 0)
-  }
+  sentence_loop(graphemes, False, False, empty_word, 0)
 }
 
+// `saw_content` is never True while `in_terminator` is.
 fn sentence_loop(
   items: List(String),
   saw_content: Bool,
@@ -253,57 +235,37 @@ fn sentence_loop(
   acc: Int,
 ) -> Int {
   case items {
-    [] ->
-      case saw_content {
-        True -> acc + 1
-        False -> acc
-      }
-    [g, ..rest] -> {
+    [] -> finish_sentence(saw_content, acc)
+    [g, ..rest] ->
       case is_terminator(g), is_whitespace(g) {
-        True, _ -> {
-          // For `.`, suppress termination inside a token or after an
-          // abbreviation. `!` and `?` always terminate.
-          let suppress = case g {
-            "." -> period_continues_sentence(current_word, rest)
-            _ -> False
+        True, _ ->
+          // A period inside a token or after an abbreviation does not end
+          // the sentence, and stays in the token so that multi-period
+          // abbreviations like "e.g." chain. `!` and `?` always end it.
+          case g == "." && period_continues_sentence(current_word, rest) {
+            True ->
+              sentence_loop(
+                rest,
+                saw_content,
+                False,
+                push_period(current_word),
+                acc,
+              )
+            False ->
+              sentence_loop(
+                rest,
+                False,
+                True,
+                empty_word,
+                finish_sentence(saw_content, acc),
+              )
           }
-          let next_acc = case suppress, in_terminator {
-            True, _ -> acc
-            False, True -> acc
-            False, False ->
-              case saw_content {
-                True -> acc + 1
-                False -> acc
-              }
-          }
-          let next_in_terminator = case suppress {
-            True -> False
-            False -> True
-          }
-          let next_saw_content = case suppress {
-            True -> saw_content
-            False -> False
-          }
-          let next_word = case suppress {
-            // Keep the abbreviation token attached to the period so
-            // multi-period abbreviations like "e.g." chain correctly.
-            True -> push_period(current_word)
-            False -> empty_word
-          }
-          sentence_loop(
-            rest,
-            next_saw_content,
-            next_in_terminator,
-            next_word,
-            next_acc,
-          )
-        }
         False, True -> sentence_loop(rest, saw_content, False, empty_word, acc)
         False, False ->
           case in_terminator && is_sentence_close(g) {
             // Closing quotes and brackets belong to the sentence that
             // just ended (UAX #29 SB9).
-            True -> sentence_loop(rest, saw_content, True, empty_word, acc)
+            True -> sentence_loop(rest, False, True, empty_word, acc)
             False ->
               sentence_loop(
                 rest,
@@ -314,7 +276,13 @@ fn sentence_loop(
               )
           }
       }
-    }
+  }
+}
+
+fn finish_sentence(saw_content: Bool, acc: Int) -> Int {
+  case saw_content {
+    True -> acc + 1
+    False -> acc
   }
 }
 
@@ -471,17 +439,6 @@ fn is_whitespace_code(n: Int) -> Bool {
   }
 }
 
-fn has_non_whitespace(items: List(String)) -> Bool {
-  case items {
-    [] -> False
-    [g, ..rest] ->
-      case is_whitespace(g) {
-        True -> has_non_whitespace(rest)
-        False -> True
-      }
-  }
-}
-
 // --- syllables ----------------------------------------------------------
 
 /// Estimate a word's syllable count with an English heuristic.
@@ -499,32 +456,18 @@ fn word_syllables(word: String) -> Int {
     lowered
     |> string.to_graphemes
     |> list.filter(keeping: is_syllable_relevant_letter)
-  case letters {
-    [] ->
-      case has_any_grapheme(lowered) {
-        True -> 1
-        False -> 0
-      }
-    _ -> syllables_from_letters(letters)
+  case letters, lowered {
+    [], "" -> 0
+    [], _ -> 1
+    _, _ -> syllables_from_letters(letters)
   }
 }
 
-/// Letters that participate in the syllable heuristic — ASCII a–z
-/// plus Latin-extended accented vowels. Accented consonants like
-/// `ñ` / `ç` are out of scope here; they get filtered out the same
-/// way uncommon graphemes do. See issue #20.
+// Letters that take part in the syllable heuristic: ASCII a to z and the
+// accented Latin vowels. Accented consonants such as `ñ` and `ç` are left
+// out, like every other grapheme.
 fn is_syllable_relevant_letter(g: String) -> Bool {
-  case is_ascii_letter(g) {
-    True -> True
-    False -> is_vowel_letter(g, False)
-  }
-}
-
-fn has_any_grapheme(s: String) -> Bool {
-  case string.to_graphemes(s) {
-    [] -> False
-    _ -> True
-  }
+  is_ascii_letter(g) || is_vowel_letter(g, False)
 }
 
 fn is_ascii_letter(g: String) -> Bool {
@@ -568,7 +511,7 @@ fn count_vowel_groups(
 fn is_vowel_letter(g: String, at_start: Bool) -> Bool {
   case g {
     "a" | "e" | "i" | "o" | "u" -> True
-    // Latin-1 accented vowels (Issue #20). Callers lowercase first.
+    // Accented Latin vowels. Callers lowercase first.
     "à" | "á" | "â" | "ã" | "ä" | "å" | "ā" | "ă" | "ą" -> True
     "è" | "é" | "ê" | "ë" | "ē" | "ĕ" | "ė" | "ę" | "ě" -> True
     "ì" | "í" | "î" | "ï" | "ĩ" | "ī" | "ĭ" | "į" -> True
@@ -581,26 +524,13 @@ fn is_vowel_letter(g: String, at_start: Bool) -> Bool {
 }
 
 fn ends_with_silent_e(letters: List(String)) -> Bool {
-  case last_three(letters) {
+  case list.reverse(letters) {
     // "...Cle" (consonant + l + e, as in "syllable" or "table") ends in
     // the syllable /-əl/, so the `e` is not silent. After a vowel
     // ("...Vle") the vowel already counted, so it is.
-    [before_l, "l", "e"] -> is_vowel_letter(before_l, False)
-    [_, previous, "e"] | [previous, "e"] -> !is_vowel_letter(previous, False)
+    ["e", "l", before_l, ..] -> is_vowel_letter(before_l, False)
+    ["e", previous, ..] -> !is_vowel_letter(previous, False)
     _ -> False
-  }
-}
-
-fn last_three(items: List(String)) -> List(String) {
-  case items {
-    [] -> []
-    [single] -> [single]
-    [a, b] -> [a, b]
-    [_, ..rest] ->
-      case rest {
-        [a, b, c] -> [a, b, c]
-        _ -> last_three(rest)
-      }
   }
 }
 
@@ -608,8 +538,11 @@ fn last_three(items: List(String)) -> List(String) {
 ///
 /// Use `count_words`'s boundaries and `count_syllables_in_word`'s heuristic. Input without words returns zero.
 pub fn count_syllables(text: String) -> Int {
-  word_chunks(nfc_graphemes(text))
-  |> list.fold(0, fn(acc, w) { acc + word_syllables(w) })
+  int.sum(syllables_by_word(nfc_graphemes(text)))
+}
+
+fn syllables_by_word(graphemes: List(String)) -> List(Int) {
+  word_chunks(graphemes) |> list.map(word_syllables)
 }
 
 // --- characters / polysyllables / paragraphs ----------------------------
@@ -622,26 +555,18 @@ pub fn count_characters(text: String) -> Int {
 }
 
 fn characters_from_graphemes(graphemes: List(String)) -> Int {
-  graphemes
-  |> list.fold(0, fn(acc, g) {
-    case is_letter_like(g) {
-      True -> acc + 1
-      False -> acc
-    }
-  })
+  list.count(graphemes, is_letter_like)
 }
 
 /// Count words whose estimated syllable count is at least three.
 ///
 /// Use the same word boundaries and syllable heuristic as `count_syllables`. Do not exclude proper nouns or inflected words.
 pub fn count_polysyllables(text: String) -> Int {
-  word_chunks(nfc_graphemes(text))
-  |> list.fold(0, fn(acc, w) {
-    case word_syllables(w) >= 3 {
-      True -> acc + 1
-      False -> acc
-    }
-  })
+  list.count(syllables_by_word(nfc_graphemes(text)), is_polysyllabic)
+}
+
+fn is_polysyllabic(syllables: Int) -> Bool {
+  syllables >= 3
 }
 
 /// Count runs of nonblank lines separated by blank lines.
@@ -2357,22 +2282,13 @@ type Counts {
 
 fn build_counts(text: String) -> Counts {
   let graphemes = nfc_graphemes(text)
-  let words = word_chunks(graphemes)
-  let #(syllables, polysyllables) =
-    list.fold(words, #(0, 0), fn(totals, word) {
-      let syllables = word_syllables(word)
-      let polysyllabic = case syllables >= 3 {
-        True -> 1
-        False -> 0
-      }
-      #(totals.0 + syllables, totals.1 + polysyllabic)
-    })
+  let syllables = syllables_by_word(graphemes)
   Counts(
-    words: list.length(words),
+    words: list.length(syllables),
     sentences: sentences_from_graphemes(graphemes),
-    syllables:,
+    syllables: int.sum(syllables),
     characters: characters_from_graphemes(graphemes),
-    polysyllables:,
+    polysyllables: list.count(syllables, is_polysyllabic),
   )
 }
 
