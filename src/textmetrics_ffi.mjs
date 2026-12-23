@@ -10,13 +10,9 @@ export function to_nfc(s) {
 }
 
 // Fixed-size arrays with constant-time reads for the Myers search. The
-// Gleam caller checks the index against `array_size` first.
+// Gleam caller only reads indices in range.
 export function array_from_list(list) {
   return list.toArray();
-}
-
-export function array_size(array) {
-  return array.length;
 }
 
 export function array_at(array, index) {
