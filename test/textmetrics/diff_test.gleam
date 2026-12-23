@@ -1,3 +1,4 @@
+import gleam/string
 import gleeunit/should
 import textmetrics.{
   ContextLinesNegative, NameContainsForbiddenBytes, NewName, OldName,
@@ -274,4 +275,73 @@ pub fn to_unified_rejects_header_injection_test() {
     context_lines: 3,
   )
   |> should.equal(Error(NameContainsForbiddenBytes(OldName, "old\nfake")))
+}
+
+pub fn patience_anchors_of_moved_lines_test() {
+  textmetrics.patience(
+    string.to_graphemes("abcdefgh"),
+    string.to_graphemes("cahbdgef"),
+  )
+  |> should.equal([
+    textmetrics.Insert("c"),
+    textmetrics.Equal("a"),
+    textmetrics.Insert("h"),
+    textmetrics.Equal("b"),
+    textmetrics.Delete("c"),
+    textmetrics.Equal("d"),
+    textmetrics.Insert("g"),
+    textmetrics.Equal("e"),
+    textmetrics.Equal("f"),
+    textmetrics.Delete("g"),
+    textmetrics.Delete("h"),
+  ])
+}
+
+pub fn patience_ignores_a_line_repeated_in_the_new_text_test() {
+  textmetrics.patience(
+    string.to_graphemes("abxcd"),
+    string.to_graphemes("xdxbac"),
+  )
+  |> should.equal([
+    textmetrics.Insert("x"),
+    textmetrics.Insert("d"),
+    textmetrics.Insert("x"),
+    textmetrics.Insert("b"),
+    textmetrics.Equal("a"),
+    textmetrics.Delete("b"),
+    textmetrics.Delete("x"),
+    textmetrics.Equal("c"),
+    textmetrics.Delete("d"),
+  ])
+}
+
+pub fn unified_positions_after_an_uneven_hunk_test() {
+  textmetrics.myers(
+    string.to_graphemes("abcdefghijk"),
+    string.to_graphemes("aXYcdefghik"),
+  )
+  |> textmetrics.to_unified(old_name: "old", new_name: "new", context_lines: 1)
+  |> should.equal(Ok(
+    "--- old\n+++ new\n@@ -1,3 +1,4 @@\n a\n-b\n+X\n+Y\n c\n@@ -9,3 +10,2 @@\n i\n-j\n k\n",
+  ))
+}
+
+pub fn patience_uses_the_whole_chain_of_anchors_test() {
+  // "a", "b" and "e" are the anchors. Splitting at only some of them would
+  // make the repeated lines between them anchors of a different script.
+  let script =
+    textmetrics.patience(
+      string.to_graphemes("cabfdcde"),
+      string.to_graphemes("afcbfefc"),
+    )
+  textmetrics.edit_runs(script)
+  |> should.equal([
+    textmetrics.DeleteRun(["c"]),
+    textmetrics.EqualRun(["a"]),
+    textmetrics.InsertRun(["f", "c"]),
+    textmetrics.EqualRun(["b", "f"]),
+    textmetrics.DeleteRun(["d", "c", "d"]),
+    textmetrics.EqualRun(["e"]),
+    textmetrics.InsertRun(["f", "c"]),
+  ])
 }
